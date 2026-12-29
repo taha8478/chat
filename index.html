@@ -71,7 +71,7 @@ form button{background:var(--grad);border:0;color:#fff;font-weight:700}
 </div>
 <script>
 // Edit these three values
-const OWNER = "ourttorg";   // organization or user that owns the private repo
+const OWNER = "ourttorg";     // organization or user that owns the private repo
 const REPO  = "chat-data";  // private repo that stores the messages
 const ISSUE = 1;            // issue number used as the chat room
 
@@ -90,7 +90,7 @@ async function gh(path, options = {}) {
 
 function explain(e) {
   if (e.status === 401) return "The token is invalid or expired. Disconnect and enter a new one.";
-  if (e.status === 404) return "Room not found. Check OWNER, REPO, ISSUE and the token's repository access.";
+  if (e.status === 404) return `This token can't see ${OWNER}/${REPO} (issue ${ISSUE}). Check the token's resource owner, repository access and approval.`;
   if (e.status === 403 || e.status === 429) return "GitHub refused the request: missing permission or rate limit. Retrying.";
   return "Can't reach GitHub. Retrying.";
 }
