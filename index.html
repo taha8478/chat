@@ -91,10 +91,8 @@ header p{display:none}
 <div id="status" role="status"></div>
 <div class="bar" id="menu" hidden></div>
 <div class="bar" id="ctx" hidden><span></span><button type="button" id="cancel" aria-label="Cancel">✕</button></div>
-<div class="bar" id="emojis" hidden></div>
 <form id="keyForm" hidden><input id="key" type="password" placeholder="GitHub token" aria-label="GitHub token" autocomplete="off" required><button>Connect</button></form>
 <form id="sendForm" hidden>
-  <button type="button" id="emo" class="tool" style="width:48px;border-radius:50%;background:var(--in)" aria-label="Emoji">😊</button>
   <textarea id="text" rows="1" dir="auto" maxlength="4000" placeholder="Message" aria-label="Message"></textarea>
   <button aria-label="Send">➤</button>
 </form>
@@ -259,7 +257,7 @@ async function connect() {
 }
 function disconnect() {
   run++; clearTimeout(timer); put(STORE, null); token = null; sig = ""; known = null; list = [];
-  setMode(null); $("menu").hidden = $("emojis").hidden = $("room").hidden = $("find").hidden = true;
+  setMode(null); $("menu").hidden = $("room").hidden = $("find").hidden = true;
   chat.replaceChildren(); $("status").textContent = ""; show(false);
 }
 function grow() { text.style.height = "auto"; if (text.value) text.style.height = text.scrollHeight + 2 + "px"; }
@@ -286,8 +284,6 @@ $("sendForm").onsubmit = async e => {
 text.oninput = () => { grow(); put("pcr_draft_" + room, text.value); };
 text.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !matchMedia("(pointer:coarse)").matches) { e.preventDefault(); $("sendForm").requestSubmit(); } };
 $("cancel").onclick = () => { if (mode.type === "edit") { text.value = ""; grow(); } setMode(null); };
-$("emojis").append(..."😀 😂 🥲 😍 😎 🤔 😢 😡 👍 👎 🙏 👏 🔥 ❤️ 🎉 ✅".split(" ").map(x => btn(x, () => { text.setRangeText(x, text.selectionStart, text.selectionEnd, "end"); text.oninput(); text.focus(); })));
-$("emo").onclick = () => $("emojis").hidden = !$("emojis").hidden;
 $("room").onchange = e => openRoom(+e.target.value);
 $("add").onclick = async () => {
   const title = prompt("New room name")?.trim();
