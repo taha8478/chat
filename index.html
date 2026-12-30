@@ -65,12 +65,14 @@ header p{display:none}
 .bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px}
 .bar button{min-height:36px;padding:4px 12px}
 #ctx span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-inline-start:3px solid var(--accent);padding-inline-start:8px}
-.bubble{cursor:pointer}
+.bubble{cursor:pointer;touch-action:pan-y}
 .quote{font-size:12px;border-inline-start:3px solid currentColor;padding-inline-start:8px;margin:2px 0 4px;opacity:.85}
 .body a{color:inherit;text-decoration:underline}
 .react{font-size:12px}
 #down{align-self:flex-end;margin:-52px 18px 4px;min-height:44px;position:relative}
 #form2{display:contents}
+#quota{display:flex;align-items:center;gap:10px;padding:6px 18px;font-size:12px;color:var(--soft)}
+#meter{flex:1;height:10px}
 </style>
 </head>
 <body>
@@ -80,11 +82,13 @@ header p{display:none}
   <div><h1>Private Chat Room</h1><select id="room" aria-label="Room" hidden></select></div>
   <span class="spacer"></span>
   <button class="tool" id="add" type="button" title="New room" aria-label="New room">＋</button>
+  <button class="tool" id="manage" type="button" title="Rename or close room" aria-label="Rename or close room">⚙</button>
   <button class="tool" id="search" type="button" title="Search" aria-label="Search">🔍</button>
   <button class="tool" id="bell" type="button" title="Notifications and sound" aria-label="Notifications and sound">🔕</button>
   <button class="tool" id="theme" type="button" title="Theme" aria-label="Theme">🌓</button>
   <button class="tool" id="out" type="button" title="Disconnect" aria-label="Disconnect" hidden>⏻</button>
 </header>
+<div id="quota" hidden><meter id="meter" min="0" max="100" low="20" high="50" optimum="100" aria-label="Remaining GitHub request limit"></meter><span id="pct"></span></div>
 <input id="find" type="search" placeholder="Search messages" dir="auto" hidden style="flex:none">
 <main id="chat" role="log" aria-live="polite"></main>
 <button id="down" type="button" hidden>↓</button>
@@ -109,9 +113,18 @@ const get = k => { try { return localStorage.getItem(k); } catch { return null; 
 const put = (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch {} };
 let token = get(STORE), me = "", room = +get("pcr_room") || ISSUE, list = [], mode = null, timer, run = 0, known = null, unread = 0, sig = "", alerts = false;
 
+function quota(h) {
+  const limit = +h.get("x-ratelimit-limit"), left = h.get("x-ratelimit-remaining");
+  if (!limit || left === null) return;
+  const pct = Math.floor(left / limit * 100), reset = new Date(h.get("x-ratelimit-reset") * 1000);
+  $("meter").value = pct;
+  $("pct").textContent = pct + "% left · resets " + reset.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  $("quota").hidden = false;
+}
 async function gh(path, method = "GET", data) {
   const res = await fetch(API + path, { method, cache: "no-cache", body: data && JSON.stringify(data),
     headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` } });
+  quota(res.headers);
   if (!res.ok) throw Object.assign(new Error(res.status), { status: res.status });
   return { status: res.status, data: res.status === 204 ? null : await res.json() };
 }
@@ -133,12 +146,44 @@ function linkify(node, str) {
     else node.append(part);
   });
 }
+let back = 1, more = false, active = Date.now(), ticks = 0, rooms = [], tap = 0, tapTimer, touch;
+let seen = {}; try { seen = JSON.parse(get("pcr_seen")) || {}; } catch {}
+const since = get("pcr_since") || new Date().toISOString(); put("pcr_since", since);
+const closeMenu = () => $("menu").hidden = true;
+function react(c, k) {
+  closeMenu(); active = Date.now();
+  act(async () => {
+    const url = `${PATH}/comments/${c.id}/reactions`, res = await gh(url, "POST", { content: k });
+    if (res.status === 200) await gh(`${url}/${res.data.id}`, "DELETE");
+  });
+}
+function reply(c) { closeMenu(); setMode({ type: "reply", c }); }
+function edit(c) { closeMenu(); setMode({ type: "edit", c }); text.value = parse(c).text; grow(); }
+function tapped(c) {
+  if (String(getSelection())) return;
+  clearTimeout(tapTimer);
+  if (tap === c.id) { tap = 0; react(c, "heart"); return; }
+  tap = c.id;
+  tapTimer = setTimeout(() => { tap = 0; openMenu(c); }, 280);
+}
+function badges() {
+  for (const o of $("room").options) {
+    const r = rooms.find(i => i.number === +o.value), n = +o.value !== room && r?.unread;
+    o.text = "# " + r.title + (n ? ` (${n})` : "");
+  }
+}
+async function checkRooms() {
+  const all = (await gh(`${PATH}/comments?sort=created&direction=desc&per_page=100&since=${since}`)).data;
+  for (const r of rooms) r.unread = all.filter(c => +c.issue_url.split("/").pop() === r.number && c.user.login !== me && c.id > (seen[r.number] || 0) && c.created_at > since).length;
+  badges();
+}
 function render() {
   const next = JSON.stringify([room, list.map(c => [c.id, c.updated_at, c.reactions])]);
   if (next === sig) return;
   sig = next;
   const atEnd = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
   let day = "", prev = "";
+  const height = chat.scrollHeight, top = chat.scrollTop, firstId = chat.querySelector(".msg")?.id;
   chat.replaceChildren(...list.flatMap(c => {
     const date = new Date(c.created_at), out = [], user = c.user.login, m = parse(c);
     if (date.toDateString() !== day) { day = date.toDateString(); prev = ""; out.push(el("div", "day", date.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }))); }
@@ -148,7 +193,12 @@ function render() {
     node.append(Object.assign(el("img"), { alt: "", src: c.user.avatar_url }));
     const bubble = el("div", "bubble"), body = el("div", "body");
     bubble.tabIndex = 0;
-    bubble.onclick = () => openMenu(c);
+    bubble.onclick = () => tapped(c);
+    bubble.ontouchstart = e => touch = e.touches[0];
+    bubble.ontouchend = e => {
+      const t = e.changedTouches[0];
+      if (touch && Math.abs(t.clientX - touch.clientX) > 60 && Math.abs(t.clientY - touch.clientY) < 40) { e.preventDefault(); reply(c); }
+    };
     bubble.onkeydown = e => e.key === "Enter" && openMenu(c);
     bubble.append(el("div", "who", user));
     if (m.id) {
@@ -165,6 +215,7 @@ function render() {
   }));
   filter();
   if (atEnd) toEnd();
+  else if (firstId && "m" + list[0]?.id !== firstId) chat.scrollTop = top + chat.scrollHeight - height;
 }
 function toEnd() { chat.scrollTop = chat.scrollHeight; $("down").hidden = true; unread = 0; document.title = "Private Chat Room"; }
 function filter() {
@@ -186,20 +237,25 @@ async function load(id = run) {
   const at = room;
   try {
     const n = (await gh(`${PATH}/${at}`)).data.comments, last = Math.ceil(n / 100) || 1;
-    const pages = await Promise.all([last - 1, last].filter(p => p > 0).map(p => gh(`${PATH}/${at}/comments?per_page=100&page=${p}`)));
+    const pages = await Promise.all(Array.from({ length: back + 1 }, (_, i) => last - back + i).filter(p => p > 0).map(p => gh(`${PATH}/${at}/comments?per_page=100&page=${p}`)));
     if (id !== run || at !== room) return;
     list = pages.flatMap(p => p.data);
+    more = last - back > 1;
     const fresh = known ? list.filter(c => c.id > known && c.user.login !== me) : [];
     known = Math.max(0, known || 0, ...list.map(c => c.id));
     render();
-    if (fresh.length) notify(fresh);
+    if (list.length) { seen[at] = Math.max(...list.map(c => c.id)); put("pcr_seen", JSON.stringify(seen)); }
+    if (fresh.length) { active = Date.now(); notify(fresh); }
+    if (ticks++ % 4 === 0) await checkRooms();
+    if (id !== run || at !== room) return;
     $("status").textContent = "";
   } catch (e) {
     if (id !== run || at !== room) return;
     $("status").textContent = explain(e);
   }
   clearTimeout(timer);
-  timer = setTimeout(load, document.hidden ? 30000 : 6000, id);
+  const idle = Date.now() - active;
+  timer = setTimeout(load, document.hidden ? 30000 : idle < 60000 ? 5000 : idle < 300000 ? 10000 : 20000, id);
 }
 async function act(fn) {
   try { await fn(); await load(); } catch (e) { $("status").textContent = "Failed. " + explain(e); }
@@ -211,34 +267,31 @@ function setMode(next) {
 }
 function openMenu(c) {
   if (String(getSelection())) return;
-  const close = () => $("menu").hidden = true;
-  const items = Object.keys(R).map(k => btn(R[k], () => { close(); act(async () => {
-    const url = `${PATH}/comments/${c.id}/reactions`, res = await gh(url, "POST", { content: k });
-    if (res.status === 200) await gh(`${url}/${res.data.id}`, "DELETE");
-  }); }));
-  items.push(btn("Reply", () => { close(); setMode({ type: "reply", c }); }), btn("Copy", () => { close(); navigator.clipboard.writeText(parse(c).text); }));
-  if (c.user.login === me) items.push(
-    btn("Edit", () => { close(); setMode({ type: "edit", c }); text.value = parse(c).text; grow(); }),
-    btn("Delete", () => { close(); if (confirm("Delete this message for everyone?")) act(() => gh(`${PATH}/comments/${c.id}`, "DELETE")); }));
-  items.push(btn("✕", close));
+  const items = Object.keys(R).map(k => btn(R[k], () => react(c, k)));
+  items.push(btn("Reply", () => reply(c)), btn("Copy", () => { closeMenu(); navigator.clipboard.writeText(parse(c).text); }));
+  if (c.user.login === me) items.push(btn("Edit", () => edit(c)),
+    btn("Delete", () => { closeMenu(); if (confirm("Delete this message for everyone?")) act(() => gh(`${PATH}/comments/${c.id}`, "DELETE")); }));
+  items.push(btn("✕", closeMenu));
   $("menu").replaceChildren(...items); $("menu").hidden = false;
 }
 async function loadRooms() {
-  const rooms = (await gh(`${PATH}?state=open&per_page=100&sort=created&direction=asc`)).data.filter(i => !i.pull_request);
+  rooms = (await gh(`${PATH}?state=open&per_page=100&sort=created&direction=asc`)).data.filter(i => !i.pull_request);
   if (!rooms.some(i => i.number === room)) room = rooms[0]?.number || ISSUE;
   $("room").replaceChildren(...rooms.map(i => new Option("# " + i.title, i.number)));
-  $("room").value = room; $("room").hidden = false;
+  $("room").value = room; $("room").hidden = false; badges();
 }
 function openRoom(n) {
   put("pcr_draft_" + room, text.value);
-  room = n; put("pcr_room", n);
+  room = n; put("pcr_room", n); back = 1; more = false; active = Date.now();
+  const r = rooms.find(i => i.number === n); if (r) r.unread = 0;
+  $("room").value = n; badges();
   known = null; sig = ""; list = []; unread = 0; setMode(null); $("menu").hidden = true; chat.replaceChildren();
   text.value = get("pcr_draft_" + n) || ""; grow();
   load(++run);
 }
 function show(on) {
   $("keyForm").hidden = on;
-  for (const k of ["sendForm", "out", "add", "search"]) $(k).hidden = !on;
+  for (const k of ["sendForm", "out", "add", "search", "manage"]) $(k).hidden = !on;
   chat.classList.toggle("off", !on);
 }
 async function connect() {
@@ -258,7 +311,7 @@ async function connect() {
 function disconnect() {
   run++; clearTimeout(timer); put(STORE, null); token = null; sig = ""; known = null; list = [];
   setMode(null); $("menu").hidden = $("room").hidden = $("find").hidden = true;
-  chat.replaceChildren(); $("status").textContent = ""; show(false);
+  chat.replaceChildren(); $("status").textContent = ""; $("quota").hidden = true; show(false);
 }
 function grow() { text.style.height = "auto"; if (text.value) text.style.height = text.scrollHeight + 2 + "px"; }
 
@@ -268,7 +321,7 @@ $("sendForm").onsubmit = async e => {
   let body = text.value.trim();
   const send = e.target.lastElementChild;
   if (!body || send.disabled) return;
-  send.disabled = true;
+  send.disabled = true; active = Date.now();
   const m = mode, at = room;
   if (m) {
     const old = parse(m.c);
@@ -281,14 +334,22 @@ $("sendForm").onsubmit = async e => {
   });
   send.disabled = false;
 };
-text.oninput = () => { grow(); put("pcr_draft_" + room, text.value); };
-text.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !matchMedia("(pointer:coarse)").matches) { e.preventDefault(); $("sendForm").requestSubmit(); } };
+text.oninput = () => { active = Date.now(); grow(); put("pcr_draft_" + room, text.value); };
+text.onfocus = () => { const idle = Date.now() - active; active = Date.now(); if (idle > 60000) load(); };
+text.onkeydown = e => {
+  if (e.key === "ArrowUp" && !text.value && !mode) {
+    const own = [...list].reverse().find(c => c.user.login === me);
+    if (own) { e.preventDefault(); edit(own); }
+  } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !matchMedia("(pointer:coarse)").matches) { e.preventDefault(); $("sendForm").requestSubmit(); }
+};
+document.onkeydown = e => { if (e.key === "Escape") { closeMenu(); if (mode) $("cancel").click(); } };
+document.onvisibilitychange = () => { if (!document.hidden && token && me) { active = Date.now(); load(); } };
 $("cancel").onclick = () => { if (mode.type === "edit") { text.value = ""; grow(); } setMode(null); };
 $("room").onchange = e => openRoom(+e.target.value);
 $("add").onclick = async () => {
   const title = prompt("New room name")?.trim();
   if (!title) return;
-  try { const n = (await gh(PATH, "POST", { title })).data.number; await loadRooms(); openRoom(n); $("room").value = n; }
+  try { const n = (await gh(PATH, "POST", { title })).data.number; await loadRooms(); openRoom(n); }
   catch (e) { $("status").textContent = explain(e); }
 };
 $("search").onclick = () => { $("find").hidden = !$("find").hidden; $("find").value = ""; filter(); $("find").focus(); };
@@ -303,7 +364,25 @@ $("theme").onclick = () => {
   d.dataset.theme = dark ? "light" : "dark"; put("pcr_theme", d.dataset.theme);
 };
 $("down").onclick = toEnd;
-chat.onscroll = () => { if (chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80) toEnd(); else $("down").hidden = false; };
+$("manage").onclick = () => {
+  const r = rooms.find(i => i.number === room);
+  if (!r) return;
+  const update = data => { closeMenu(); return act(async () => {
+    await gh(`${PATH}/${r.number}`, "PATCH", data);
+    await loadRooms();
+    if (data.state) openRoom(room);
+  }); };
+  $("menu").replaceChildren(
+    btn("Rename", () => { const title = prompt("Room name", r.title)?.trim(); if (title) update({ title }); }),
+    btn("Close room", () => {
+      if (rooms.length < 2) $("status").textContent = "You can't close the only room.";
+      else if (confirm(`Close "${r.title}" for everyone?`)) update({ state: "closed" });
+    }),
+    btn("✕", closeMenu));
+  $("menu").hidden = false;
+};
+chat.onscroll = () => { if (chat.scrollTop < 60 && more) { more = false; back++; load(); }
+  if (chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80) toEnd(); else $("down").hidden = false; };
 $("out").onclick = disconnect;
 if (get("pcr_theme")) document.documentElement.dataset.theme = get("pcr_theme");
 show(!!token); if (token) connect();
